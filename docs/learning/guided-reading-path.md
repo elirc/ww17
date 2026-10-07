@@ -45,7 +45,7 @@
 ## Step 8 — src/services/health-score-service.ts
 **Why read this:** It is the core domain behavior for turning raw account signals into health snapshots.
 **What to look for:** How it reads accounts plus the active config, delegates scoring math, persists snapshots, and records an audit event.
-**What to trace:** Called by `src/services/account-service.ts`, `src/services/health-score-config-service.ts`, and `src/jobs/recalculate-tenant-health-scores.ts`; calls `src/lib/scoring/health-score-engine.ts`.
+**What to trace:** Called by `src/services/account-service.ts` (line 26) and `src/jobs/recalculate-tenant-health-scores.ts` (line 16); calls `src/lib/scoring/health-score-engine.ts`. Config publish no longer calls it: `health-score-config-service.ts:29-30` calls the engine directly.
 **What a junior would likely miss:** Score recomputation is a workflow with side effects, not a helper function sprinkled into reads.
 
 ## Step 9 — src/lib/scoring/health-score-engine.ts
@@ -71,3 +71,47 @@
 **What to look for:** `assertTenantScope()`, how account summaries are assembled, and how the mock path still obeys the same contracts as the Prisma path.
 **What to trace:** Called by `src/repositories/repository-factory.ts`; mirrors the repository methods used by all service files.
 **What a junior would likely miss:** Demo adapters should train the same habits as production adapters, especially around data isolation.
+
+## Step 13 — src/repositories/prisma/prisma-playbook-repository.ts
+**Why read this:** It shows a compare-and-set write. The file used to be the one place where the Prisma adapter was weaker than the mock (`update({ where: { id } })`, then a tenant check after the write). The senior note at line 156 still describes that old shape.
+**What to look for:** `updateStatus()` and `updateStatusWithAudit()` (lines 89-96) both call the helper at lines 98-154. Inside one `$transaction` it does a tenant-scoped `findFirst` (105-108), an `updateMany` filtered on `id`, `tenantId` and the expected status (109-120), `return null` when `count` is 0 (121), and the audit insert (122-134). Compare the mock version (`mock-repository-factory.ts:206-231`), which returns `null` on a missing run or a status mismatch.
+**What to trace:** Called from `transitionPlaybookRunStatus()` (`src/services/playbook-service.ts:85`), which first does a tenant-scoped `getById()` at line 66 and then turns a `null` result into a `400` at line 86.
+**What a junior would likely miss:** "We check the tenant" and "we check the tenant before writing" are different guarantees. A repository should be safe on its own, because the next service to call it may forget the pre-check.
+
+## Step 14 — src/tests/platform-behavior.test.ts
+**Why read this:** It shows which risks the author considered most important, and, by omission, which ones were left untested.
+**What to look for:** The two resets in `beforeEach` (lines 12-15); that only the first test (lines 17-82) goes through `withRouteContract()`; and that the transition test (lines 121-138) calls the service directly.
+**What to trace:** Follow the transition test's failure path into `with-route-contract.ts:65` and ask what HTTP status a real client would get. `docs/architecture/request-lifecycle.md` has the answer.
+**What a junior would likely miss:** A test at the service layer can be green while the HTTP behavior it describes is broken.
+
+## Line anchors for each step
+
+| Step | File | Read these lines first |
+| --- | --- | --- |
+| 1 | `src/app/page.tsx` | 14-16 |
+| 2 | `src/components/dashboard-app.tsx` | 41-62 (state, derived selection, hook wiring), 128 (sign-out) |
+| 3 | `src/hooks/use-bootstrap.ts` | 40-43 (query), 45-76 (login and logout mutations) |
+| 4 | `src/app/api/accounts/route.ts` | 17-37 |
+| 5 | `src/lib/middleware/with-route-contract.ts` | 44-65 (happy path), 66-101 (error mapping) |
+| 6 | `src/lib/auth/session.ts` | 21-39 (hydrate), 41-54 (verify), 71-108 (login) |
+| 7 | `src/services/account-service.ts` | 17-30, 32-61 |
+| 8 | `src/services/health-score-service.ts` | 17-38 |
+| 9 | `src/lib/scoring/health-score-engine.ts` | 39-53 (normalize), 55-65 (status), 67-103 (snapshot) |
+| 10 | `src/services/playbook-service.ts` | 21-26, 54-90 |
+| 11 | `src/services/renewal-forecast-service.ts` | 31-77 |
+| 12 | `src/repositories/mock/mock-repository-factory.ts` | 60-65, 101-136, 191-201 |
+| 13 | `src/repositories/prisma/prisma-playbook-repository.ts` | 87-118 |
+| 14 | `src/tests/platform-behavior.test.ts` | 11-151 |
+
+## Reading checks
+
+After each block of steps, you should be able to answer these without looking. Answers are in the code at the cited lines.
+
+1. After steps 1-3: which query keys does a successful login invalidate? (`use-bootstrap.ts:52-58`, five keys)
+2. After steps 4-6: what does a request with an expired cookie get on `GET /api/accounts`, and why is the expired session row deleted? (`session.ts:29-31`, then `with-route-contract.ts:48-50`)
+3. After step 6: if Morgan logs in and submits `tenantId: "tenant-orbit"`, which tenant does the session get? (`session.ts:83`: `tenant-acme`, the home tenant wins)
+4. After steps 7-9: why does the very first portfolio read write audit rows? (`account-service.ts:24-27` calls recalculation, which audits at `health-score-service.ts:27-35`)
+5. After step 9: what is Northwind's overall score under Acme v1? (33, `AT_RISK`; worked in `flow-traces.md`)
+6. After step 10: which statuses are terminal? (`COMPLETED` and `SKIPPED`, `playbook-service.ts:24-25`)
+7. After step 11: can a forecast attribute a `SKIPPED` playbook? (No; only `COMPLETED`, `renewal-forecast-service.ts:58-60`)
+8. After steps 12-13: what makes the Prisma status write fail when another request changed the run first? (The `status: input.expectedStatus ?? existing.status` condition in the `updateMany` `where`, `prisma-playbook-repository.ts:109-121`)

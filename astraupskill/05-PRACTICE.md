@@ -1,20 +1,21 @@
 # Practice
 
-For each exercise, write a table with input, tenant, precondition, expected repository call, expected result, and expected audit count. After running the test, compare the table to the log and fixture state. Add a foreign tenant account id to the create case and confirm the account lookup fails before playbook creation. Add a malformed confidence of 101 and a negative amount to the renewal schema and confirm validation fails before service code. Try a terminal transition twice and verify the second call does not create a second audit. These steps turn practice into evidence rather than guesswork.
+For each exercise, first write a table with input, tenant, precondition, expected repository call, expected result, and expected audit count. Then compare it with the code and, where one exists, the test in `src/tests/platform-behavior.test.ts`. The seed data is in `src/repositories/mock/mock-data.ts`: run `playbook-northwind-checkin` starts `IN_PROGRESS` (line 133).
 
-Exercise one: create a playbook for `acct-northwind` in `tenant-acme`, then attempt the same id from another tenant. Predict one success and one not-found result. Exercise two: transition the known IN_PROGRESS run to COMPLETED, then try TODO. Predict one success, one bad request, and one status audit. Exercise three: model two workers completing the same run with an expected IN_PROGRESS status. Predict one update count and one conflict. Exercise four: submit a health config with weights 40, 40, and 10, then a duplicate signal and reversed floor/target direction. Predict all invalid results. Exercise five: submit a renewal forecast with a completed playbook from another account, then with `updatedByUserId: "attacker"`. Predict rejection in the first case and trusted actor attribution in the second. Write predictions before running the focused tests. Use fixed tenant contexts and dates. Inspect the fake repository arguments and audit calls. Then run the full suite and type check. A good practice result distinguishes not-found, bad-request, and conflict outcomes, and it names the layer enforcing each. Extend a test only with complete fixture fields from `src/lib/domain/models.ts`; do not invent aliases or omit required timestamps.
+1. **Goal:** Create a playbook for `acct-northwind` in `tenant-acme`, then try the same account id from a `tenant-orbit` context. **Check:** the first call returns `TODO` (test at line 157). The second fails at the tenant-scoped account lookup with `notFound()` (`src/services/playbook-service.ts:37-40`) before any write.
 
+2. **Goal:** Create a playbook in `tenant-acme` with `ownerUserId: "user-orbit-admin"`. **Check:** `playbook-service.ts:42-43` throws `notFound()` because the owner's `tenantId` differs. No test covers this yet, so write one.
 
-## Failure drills and review checklist
+3. **Goal:** Move the seed run `IN_PROGRESS -> COMPLETED`, then request `TODO`. **Check:** the first call succeeds. The second throws `badRequest()` with `allowedNextStatuses: []`, because `COMPLETED` is terminal (`playbook-service.ts:21-26`, `:73-82`).
 
-Practice by submitting two publishes concurrently and then forcing an audit failure; inspect both the version invariant and rollback state.
+4. **Goal:** Model two workers completing and skipping the same run with expected status `IN_PROGRESS`. **Check:** one gets a row back and the other gets `null`, which becomes a `400` (`playbook-service.ts:86`). The test at line 187 asserts one fulfilled, one rejected, and a final `COMPLETED` state. Extend it to assert exactly one new status-change audit row.
 
-Practice the race with two callers sharing the same expected status; the loser must receive a conflict and leave no second audit.
+5. **Goal:** On a fresh run, apply `TODO -> IN_PROGRESS` and then `IN_PROGRESS -> COMPLETED`, and predict the audit ids. **Check:** both audits get the id `audit-<runId>` (`playbook-service.ts:85`). The mock accepts the duplicate. In Prisma, the second insert violates `AuditLog.id` (`prisma/schema.prisma:192`) and rolls back the status change. Fix it with `crypto.randomUUID()`.
 
-## Reviewer focus
+6. **Goal:** Submit a health config with weights 40, 40 and 10, then one with a duplicate signal, then one with reversed floor and target. **Check:** all three fail `healthScoreConfigSchema` (`src/lib/validation/health-score-schemas.ts:40-46`, `:48-54`, `:56-72`) before service code runs.
 
-For a stronger exercise, add a second tenant with an account and playbook that reuse plausible IDs. Call the adapter directly with the first tenant context and the second tenant ID; the result must be null or a typed conflict and the second tenant row must remain byte-for-byte unchanged. Then submit two config publishes and inspect all versions, active flags, snapshots, and audit rows. Finally send a renewal update with an attacker supplied updatedByUserId and confirm the trusted context wins.
+7. **Goal:** Submit a renewal forecast with `confidencePercent: 101`, then with `forecastAmount: -1`, then with `updatedByUserId: "attacker"`. **Check:** the first two fail `upsertRenewalForecastSchema` (`src/lib/validation/renewal-schemas.ts:18-19`). The third is stored with `updatedByUserId` set to the session actor (`renewal-forecast-service.ts:63`; test at line 170).
 
-### Applied exercise
+8. **Goal:** Publish two configs concurrently in mock mode, then reason about Prisma mode. **Check:** mock mode gives versions 2 and 3 (test at line 206). In Prisma mode, `@@unique([tenantId, version])` (`schema.prisma:128`) should make one publish fail. Decide whether that failure should be retried or returned as a conflict.
 
-Applied exercise for practice: before starting exercise 1, write the tenant, actor, expected row state and postcondition for it in your notes; every exercise here starts from that four-line contract.
+A good practice result distinguishes not-found, bad-request, and conflict outcomes, and names the layer that enforces each. Extend a test only with complete fixture fields from `src/lib/domain/models.ts`; do not invent aliases or omit required timestamps.
